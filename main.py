@@ -60,6 +60,12 @@ HATCH_RARITY_STYLES = {
     "スーパーレア": ("#241242", "#4B236D", "#E5B2FF", "⚡", 4),
     "伝説": ("#26113F", "#76532A", "#FFCF74", "🌟", 5),
 }
+EGG_PATTERN_STYLES = {
+    "egg": ("#FFF1C7", "#C89A45", "・"),
+    "rare_egg": ("#BDEBFA", "#277FA1", "≈"),
+    "super_rare_egg": ("#E8C8F7", "#7042A1", "◆"),
+    "legendary_egg": ("#FFD98A", "#A66A24", "✦"),
+}
 
 
 def default_state():
@@ -112,6 +118,104 @@ def get_hatch_rarity(character):
     return "ノーマル"
 
 
+def get_egg_pattern(egg_key):
+    if egg_key not in EGG_PATTERN_STYLES:
+        return EGG_PATTERN_STYLES["egg"]
+    return EGG_PATTERN_STYLES[egg_key]
+
+
+def make_realistic_egg(egg_key="egg", size=58):
+    shell_color, pattern_color, pattern_symbol = get_egg_pattern(egg_key)
+    shell_width = round(size * 0.66)
+    shell_height = round(size * 0.86)
+    shell_left = round((size - shell_width) / 2)
+    shell_top = round(size * 0.06)
+
+    speckle_positions = (
+        (0.28, 0.30, 0.10),
+        (0.61, 0.22, 0.07),
+        (0.70, 0.48, 0.12),
+        (0.32, 0.61, 0.08),
+        (0.55, 0.74, 0.10),
+    )
+    speckles = []
+    for index, (left_ratio, top_ratio, diameter_ratio) in enumerate(speckle_positions):
+        diameter = max(3, round(size * diameter_ratio))
+        speckles.append(
+            ft.Container(
+                left=round(shell_left + shell_width * left_ratio),
+                top=round(shell_top + shell_height * top_ratio),
+                width=diameter,
+                height=diameter,
+                bgcolor=pattern_color,
+                border_radius=max(2, diameter // 2),
+                border=ft.Border.all(1, pattern_color) if index == 0 else None,
+                opacity=0.78 if egg_key != "legendary_egg" else 0.92,
+            )
+        )
+
+    if egg_key == "rare_egg":
+        speckles.extend([
+            ft.Container(left=round(shell_left + shell_width * 0.18), top=round(shell_top + shell_height * 0.46),
+                         width=round(shell_width * 0.65), height=3, bgcolor=pattern_color,
+                         border_radius=3, opacity=0.72, rotate=0.18),
+        ])
+    elif egg_key == "super_rare_egg":
+        speckles.extend([
+            ft.Container(left=round(shell_left + shell_width * 0.34), top=round(shell_top + shell_height * 0.48),
+                         width=max(4, round(size * 0.10)), height=max(4, round(size * 0.10)),
+                         bgcolor=pattern_color, border_radius=2, rotate=0.785, opacity=0.88),
+        ])
+    elif egg_key == "legendary_egg":
+        speckles.append(
+            ft.Text(
+                "✦",
+                left=round(shell_left + shell_width * 0.48),
+                top=round(shell_top + shell_height * 0.38),
+                size=max(10, round(size * 0.22)),
+                color=pattern_color,
+                weight=ft.FontWeight.W_700,
+            )
+        )
+
+    return ft.Container(
+        width=size,
+        height=size,
+        alignment=ft.Alignment.CENTER,
+        shadow=ft.BoxShadow(
+            blur_radius=max(5, round(size * 0.12)),
+            color="#5A6D6455",
+            offset=ft.Offset(0, max(3, round(size * 0.07))),
+        ),
+        content=ft.Stack(
+            width=size,
+            height=size,
+            controls=[
+                ft.Container(
+                    left=shell_left,
+                    top=shell_top,
+                    width=shell_width,
+                    height=shell_height,
+                    bgcolor=shell_color,
+                    border_radius=max(18, round(size * 0.42)),
+                    border=ft.Border.all(max(1, round(size * 0.035)), pattern_color),
+                ),
+                ft.Container(
+                    left=round(shell_left + shell_width * 0.22),
+                    top=round(shell_top + shell_height * 0.16),
+                    width=max(4, round(shell_width * 0.16)),
+                    height=max(8, round(shell_height * 0.28)),
+                    bgcolor="#FFFFFF",
+                    border_radius=max(3, round(size * 0.12)),
+                    opacity=0.82,
+                    rotate=-0.16,
+                ),
+                *speckles,
+            ],
+        ),
+    )
+
+
 def load_state():
     try:
         data = json.loads(DATA_FILE.read_text(encoding="utf-8"))
@@ -142,6 +246,14 @@ def load_state():
     for username, user_data in users.items():
         if not isinstance(user_data, dict):
             continue
+        selected_egg = user_data.get("selected_egg")
+        selected_egg_index = user_data.get("selected_egg_index")
+        if (
+            selected_egg_index is None
+            and isinstance(selected_egg, str)
+            and selected_egg in {key for _, key, _ in EGG_RARITIES}
+        ):
+            selected_egg_index = 1
         cleaned_users[str(username)] = {
             "password": str(user_data.get("password", "")),
             "reward_points": int(user_data.get("reward_points", 0) or 0),
@@ -149,6 +261,12 @@ def load_state():
             "inventory": normalize_inventory(user_data.get("inventory")),
             "characters": normalize_characters(user_data.get("characters")),
             "egg_sleep_minutes": max(0, int(user_data.get("egg_sleep_minutes", 0) or 0)),
+            "selected_egg": selected_egg
+            if isinstance(selected_egg, str) and selected_egg in {key for _, key, _ in EGG_RARITIES}
+            else None,
+            "selected_egg_index": selected_egg_index
+            if type(selected_egg_index) is int and selected_egg_index >= 1
+            else None,
         }
 
     current_user = data.get("current_user")
@@ -313,17 +431,32 @@ def incubate_eggs(state, username, sleep_minutes):
         key: max(0, inventory.get(key, 0))
         for _, key, _ in EGG_RARITIES
     }
+    inventory.update(egg_counts)
     total_egg_count = sum(egg_counts.values())
     if total_egg_count == 0:
         user["egg_sleep_minutes"] = 0
+        user["selected_egg"] = None
+        user["selected_egg_index"] = None
+        return []
+
+    selected_egg = user.get("selected_egg")
+    selected_egg_index = user.get("selected_egg_index")
+    if (
+        not isinstance(selected_egg, str)
+        or selected_egg not in egg_counts
+        or egg_counts[selected_egg] == 0
+        or type(selected_egg_index) is not int
+        or not 1 <= selected_egg_index <= egg_counts[selected_egg]
+    ):
+        user["selected_egg"] = None
+        user["selected_egg_index"] = None
         return []
 
     total_sleep_minutes = max(0, int(user.get("egg_sleep_minutes", 0))) + max(0, int(sleep_minutes))
-    hatched_count = min(total_egg_count, total_sleep_minutes // EGG_HATCH_SLEEP_MINUTES)
+    hatched_count = int(total_sleep_minutes >= EGG_HATCH_SLEEP_MINUTES)
     hatched_characters = []
-    eggs_left_to_hatch = hatched_count
-    for _, key, rarity in EGG_RARITIES:
-        hatched_from_rarity = min(egg_counts[key], eggs_left_to_hatch)
+    if hatched_count:
+        rarity = next(rarity for _, key, rarity in EGG_RARITIES if key == selected_egg)
         if rarity == "伝説":
             candidates = FAIRY_CANDIDATES
         elif rarity == "スーパーレア":
@@ -332,20 +465,40 @@ def incubate_eggs(state, username, sleep_minutes):
             candidates = RARE_EGG_CANDIDATES
         else:
             candidates = NORMAL_EGG_CANDIDATES
-        hatched_characters.extend(
-            random.choice(candidates) for _ in range(hatched_from_rarity)
-        )
-        inventory[key] = egg_counts[key] - hatched_from_rarity
-        eggs_left_to_hatch -= hatched_from_rarity
+        hatched_characters.append(random.choice(candidates))
+        inventory[selected_egg] = egg_counts[selected_egg] - 1
     user["inventory"] = inventory
     characters.extend(hatched_characters)
     user["characters"] = characters
+    if hatched_count:
+        user["selected_egg"] = None
+        user["selected_egg_index"] = None
     user["egg_sleep_minutes"] = (
         total_sleep_minutes - hatched_count * EGG_HATCH_SLEEP_MINUTES
         if sum(inventory[key] for _, key, _ in EGG_RARITIES) > 0
         else 0
     )
     return hatched_characters
+
+
+def get_egg_inventory(state, username):
+    if not isinstance(state, dict) or not isinstance(username, str):
+        return {key: 0 for _, key, _ in EGG_RARITIES}
+
+    users = state.get("users", {})
+    if not isinstance(users, dict):
+        return {key: 0 for _, key, _ in EGG_RARITIES}
+
+    user = users.get(username)
+    if not isinstance(user, dict):
+        return {key: 0 for _, key, _ in EGG_RARITIES}
+
+    inventory = normalize_inventory(user.get("inventory"))
+    return {key: max(0, int(inventory.get(key, 0))) for _, key, _ in EGG_RARITIES}
+
+
+def get_egg_hatch_minutes_remaining(sleep_minutes):
+    return max(0, EGG_HATCH_SLEEP_MINUTES - max(0, int(sleep_minutes)))
 
 
 def format_clock(value):
@@ -468,6 +621,11 @@ def main(page: ft.Page):
     gacha_inventory = ft.Text("卵: 0個", size=12, color=MUTED)
     hatch_result = ft.Text("卵は睡眠時間で孵化します。", size=12, color=MUTED)
     character_list = ft.Text("キャラクター: なし", size=12, color=PRIMARY)
+    egg_inventory_list = ft.Row(spacing=10, run_spacing=14, wrap=True)
+    egg_selection_label = ft.Text("孵化したい卵を1個タップしてください。", size=12, color=MUTED)
+    egg_inventory_progress = ft.Text("孵化進捗: 0/2400分", size=12, color=MUTED)
+    egg_hatch_remaining_label = ft.Text("", size=9, color=PRIMARY, weight=ft.FontWeight.W_600)
+    egg_inventory_total = ft.Text("所持卵: 0個", size=14, weight=ft.FontWeight.W_700, color=INK)
     animal_plaza = ft.Stack(width=880, height=520)
     gacha_button = ft.ElevatedButton("ガチャを回す (100pt)")
     gacha_animation_orb = ft.Container(
@@ -597,6 +755,114 @@ def main(page: ft.Page):
             )
         animal_plaza.controls = animal_cards
 
+    def get_current_egg_progress(user):
+        progress = max(0, int(user.get("egg_sleep_minutes", 0) or 0))
+        if (
+            state.get("is_sleeping")
+            and state.get("sleep_started_at")
+            and user is state.get("users", {}).get(state.get("current_user"))
+        ):
+            progress += get_elapsed_seconds(state["sleep_started_at"]) // 60
+        return progress
+
+    def refresh_egg_countdown():
+        current_user = state.get("current_user")
+        user = state.get("users", {}).get(current_user) if current_user else None
+        progress = get_current_egg_progress(user) if user else 0
+        egg_inventory_progress.value = f"孵化進捗: {progress}/{EGG_HATCH_SLEEP_MINUTES}分"
+
+        selected_egg = user.get("selected_egg") if user else None
+        selected_egg_index = user.get("selected_egg_index") if user else None
+        egg_counts = get_egg_inventory(state, current_user) if current_user else {}
+        if (
+            isinstance(selected_egg, str)
+            and selected_egg in egg_counts
+            and type(selected_egg_index) is int
+            and 1 <= selected_egg_index <= egg_counts[selected_egg]
+        ):
+            remaining = get_egg_hatch_minutes_remaining(progress)
+            egg_hatch_remaining_label.value = f"あと{remaining}分"
+        else:
+            egg_hatch_remaining_label.value = ""
+
+    def render_egg_inventory():
+        nonlocal egg_hatch_remaining_label
+        egg_hatch_remaining_label = ft.Text("", size=9, color=PRIMARY, weight=ft.FontWeight.W_600)
+
+        current_user = state.get("current_user")
+        egg_counts = get_egg_inventory(state, current_user) if current_user else {
+            key: 0 for _, key, _ in EGG_RARITIES
+        }
+        total = sum(egg_counts.values())
+        egg_inventory_total.value = f"所持卵: {total}個"
+
+        user = state.get("users", {}).get(current_user) if current_user else None
+        selected_egg = user.get("selected_egg") if user else None
+        selected_egg_index = user.get("selected_egg_index") if user else None
+        if (
+            not isinstance(selected_egg, str)
+            or selected_egg not in egg_counts
+            or egg_counts[selected_egg] == 0
+            or type(selected_egg_index) is not int
+            or not 1 <= selected_egg_index <= egg_counts[selected_egg]
+        ):
+            selected_egg = None
+            selected_egg_index = None
+            if user:
+                user["selected_egg"] = None
+                user["selected_egg_index"] = None
+        selected_name = next((name for name, key, _ in EGG_RARITIES if key == selected_egg), None)
+        egg_selection_label.value = (
+            f"選択中: {selected_name} #{selected_egg_index}"
+            if selected_name
+            else "孵化したい卵を1個タップしてください。"
+        )
+
+        refresh_egg_countdown()
+
+        egg_inventory_list.controls = []
+        if total == 0:
+            egg_inventory_list.controls.append(
+                ft.Text("まだ卵を持っていません。ガチャで卵をゲットしよう！", size=12, color=MUTED)
+            )
+            return
+
+        def select_egg(egg_key, egg_index):
+            if not current_user or not 1 <= egg_index <= egg_counts.get(egg_key, 0):
+                return
+            state["users"][current_user]["selected_egg"] = egg_key
+            state["users"][current_user]["selected_egg_index"] = egg_index
+            save_and_refresh()
+
+        for egg_name, egg_key, rarity in EGG_RARITIES:
+            for egg_index in range(1, egg_counts[egg_key] + 1):
+                is_selected = egg_key == selected_egg and egg_index == selected_egg_index
+                egg_card_contents = [
+                    make_realistic_egg(egg_key, 58),
+                    ft.Text(egg_name, size=10, weight=ft.FontWeight.W_600, color=INK),
+                    ft.Text(rarity, size=9, color=MUTED),
+                ]
+                if is_selected:
+                    egg_card_contents.append(egg_hatch_remaining_label)
+                egg_inventory_list.controls.append(
+                    ft.Container(
+                        content=ft.Column(
+                            egg_card_contents,
+                            spacing=3,
+                            tight=True,
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        width=84,
+                        padding=8,
+                        bgcolor=PRIMARY_LIGHT if is_selected else "#FFFFFF",
+                        border_radius=14,
+                        border=ft.Border.all(2 if is_selected else 1, PRIMARY if is_selected else "#E2ECE6"),
+                        alignment=ft.Alignment.CENTER,
+                        tooltip=f"{rarity}・{egg_name} #{egg_index}",
+                        on_click=lambda e, key=egg_key, index=egg_index: select_egg(key, index),
+                    )
+                )
+
     def update_reward_display():
         current_user = state.get("current_user")
         if current_user and current_user in state.get("users", {}):
@@ -627,6 +893,7 @@ def main(page: ft.Page):
             else:
                 character_list.value = "キャラクター: なし"
             render_animal_plaza()
+            render_egg_inventory()
         else:
             reward_balance.value = "報酬残高: 0pt"
             plaza_balance.value = "報酬残高: 0pt"
@@ -637,6 +904,7 @@ def main(page: ft.Page):
             )
             character_list.value = "キャラクター: なし"
             render_animal_plaza()
+            render_egg_inventory()
         page.update()
 
     def refresh_timer():
@@ -670,6 +938,7 @@ def main(page: ft.Page):
         else:
             last_sleep_value.value = "まだ記録がありません"
 
+        refresh_egg_countdown()
         page.update()
 
     def render_history():
@@ -855,8 +1124,6 @@ def main(page: ft.Page):
             "伝説卵": "👑",
             "睡眠のちから": "🌙",
         }
-        gacha_animation_icon.value = item_symbols.get(item, "🎁")
-        gacha_animation_icon.scale = 1.35
         rarity = next((label for item_name, _, label in EGG_RARITIES if item_name == item), None)
         rarity_colors = {
             "ノーマル": ("#FFF1A8", "#24634D"),
@@ -864,6 +1131,13 @@ def main(page: ft.Page):
             "スーパーレア": ("#F0A9FF", "#4E286B"),
             "伝説": ("#FFCF74", "#713B26"),
         }
+        egg_key = next((key for egg_name, key, _ in EGG_RARITIES if egg_name == item), None)
+        if egg_key:
+            gacha_animation_orb.content = make_realistic_egg(egg_key, 168)
+        else:
+            gacha_animation_icon.value = item_symbols.get(item, "🎁")
+            gacha_animation_icon.scale = 1.35
+            gacha_animation_orb.content = gacha_animation_icon
         gacha_animation_icon.color, gacha_backdrop.bgcolor = rarity_colors.get(
             rarity,
             ("#FFF1A8", "#24634D"),
@@ -872,6 +1146,7 @@ def main(page: ft.Page):
         page.update()
         await asyncio.sleep(2.0)
         gacha_overlay.visible = False
+        gacha_animation_orb.content = gacha_animation_icon
         gacha_button.disabled = False
         page.update()
 
@@ -904,19 +1179,34 @@ def main(page: ft.Page):
     page.run_task(clock_loop)
 
     sleep_view_button = ft.ElevatedButton("睡眠画面", on_click=lambda e: set_screen("sleep"), bgcolor=PRIMARY, color="white")
+    egg_inventory_view_button = ft.OutlinedButton("卵一覧", on_click=lambda e: set_screen("eggs"))
     plaza_view_button = ft.OutlinedButton("動物の広場", on_click=lambda e: set_screen("plaza"))
 
     def set_screen(screen_name):
         if screen_name == "sleep":
             sleep_view_button.bgcolor = PRIMARY
             sleep_view_button.color = "white"
+            egg_inventory_view_button.bgcolor = "transparent"
+            egg_inventory_view_button.color = PRIMARY
             plaza_view_button.bgcolor = "transparent"
             plaza_view_button.color = PRIMARY
             screen_container.content = sleep_screen
             screen_container.width = 420
+        elif screen_name == "eggs":
+            sleep_view_button.bgcolor = "transparent"
+            sleep_view_button.color = PRIMARY
+            egg_inventory_view_button.bgcolor = PRIMARY
+            egg_inventory_view_button.color = "white"
+            plaza_view_button.bgcolor = "transparent"
+            plaza_view_button.color = PRIMARY
+            render_egg_inventory()
+            screen_container.content = egg_inventory_screen
+            screen_container.width = 420
         else:
             sleep_view_button.bgcolor = "transparent"
             sleep_view_button.color = PRIMARY
+            egg_inventory_view_button.bgcolor = "transparent"
+            egg_inventory_view_button.color = PRIMARY
             plaza_view_button.bgcolor = PRIMARY
             plaza_view_button.color = "white"
             screen_container.content = plaza_screen
@@ -1148,10 +1438,48 @@ def main(page: ft.Page):
         visible=True,
     )
 
+    egg_inventory_screen = ft.Container(
+        content=ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Container(
+                            content=ft.Text("卵", color="white", size=14, weight=ft.FontWeight.BOLD),
+                            width=40,
+                            height=40,
+                            bgcolor=PRIMARY,
+                            border_radius=12,
+                            alignment=ft.Alignment.CENTER,
+                        ),
+                        ft.Text("もちもの", size=12, color=PRIMARY, weight=ft.FontWeight.BOLD),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                ft.Text("持っている卵", size=20, weight=ft.FontWeight.W_700, color=INK),
+                egg_inventory_total,
+                egg_selection_label,
+                egg_inventory_progress,
+                ft.Container(
+                    content=egg_inventory_list,
+                    padding=ft.Padding(0, 6, 0, 6),
+                ),
+            ],
+            spacing=14,
+        ),
+        width=420,
+        padding=22,
+        bgcolor=CARD,
+        border_radius=20,
+        border=ft.Border.all(1, "#DDEFE3"),
+        shadow=ft.BoxShadow(blur_radius=26, color="#1B3B3518", offset=ft.Offset(0, 8)),
+        visible=True,
+    )
+
     screen_container = ft.Container(content=sleep_screen, width=420)
     nav_bar = ft.Row(
         [
             sleep_view_button,
+            egg_inventory_view_button,
             plaza_view_button,
         ],
         spacing=12,
