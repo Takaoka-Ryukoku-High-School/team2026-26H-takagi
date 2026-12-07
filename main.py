@@ -16,13 +16,19 @@ INK = "#20342F"
 MUTED = "#5E726D"
 WARNING = "#D97C5A"
 SUCCESS = "#2C7A5F"
-EGG_HATCH_SLEEP_MINUTES = 40 * 60
+EGG_HATCH_SLEEP_MINUTES = 20 * 60
 EGG_RARITIES = (
     ("卵", "egg", "ノーマル"),
     ("レア卵", "rare_egg", "レア"),
     ("スーパーレア卵", "super_rare_egg", "スーパーレア"),
     ("伝説卵", "legendary_egg", "伝説"),
 )
+EGG_HATCH_SLEEP_MINUTES_BY_EGG = {
+    "egg": 20 * 60,
+    "rare_egg": 40 * 60,
+    "super_rare_egg": 60 * 60,
+    "legendary_egg": 80 * 60,
+}
 FAIRY_CANDIDATES = ("🧚 ふわりん", "🧚 きらりん", "🧚 もこりん")
 NORMAL_EGG_CANDIDATES = (
     "イヌ",
@@ -53,6 +59,36 @@ DRAGON_HATCH_STYLES = {
     "フレアドラゴン": ("🔥", "#75402F"),
     "アイスドラゴン": ("❄️", "#245779"),
     "サンダードラゴン": ("⚡", "#594B83"),
+}
+ANIMAL_ICONS = {
+    "イヌ": "🐕",
+    "ネコ": "🐈",
+    "ウサギ": "🐇",
+    "ヒツジ": "🐑",
+    "ハムスター": "🐹",
+    "インコ": "🦜",
+    "フクロウ": "🦉",
+    "ハリネズミ": "🦔",
+    "ヘビ": "🐍",
+    "サル": "🐒",
+    "キリン": "🦒",
+    "ウシ": "🐄",
+    "カピバラ": "🦫",
+    "ラクダ": "🐫",
+    "カンガルー": "🦘",
+    "シマウマ": "🦓",
+    "ライオン": "🦁",
+    "パンダ": "🐼",
+    "ウマ": "🐎",
+    "ゾウ": "🐘",
+    "チーター": "🐆",
+    "ワニ": "🐊",
+    "サイ": "🦏",
+    "ゴリラ": "🦍",
+    "トラ": "🐅",
+    "フレアドラゴン": "🐉",
+    "アイスドラゴン": "🐉",
+    "サンダードラゴン": "🐉",
 }
 HATCH_RARITY_STYLES = {
     "ノーマル": ("#103D36", "#1C5E50", "#F4D887", "✨", 2),
@@ -452,8 +488,9 @@ def incubate_eggs(state, username, sleep_minutes):
         user["selected_egg_index"] = None
         return []
 
+    hatch_sleep_minutes = get_egg_hatch_sleep_minutes(selected_egg)
     total_sleep_minutes = max(0, int(user.get("egg_sleep_minutes", 0))) + max(0, int(sleep_minutes))
-    hatched_count = int(total_sleep_minutes >= EGG_HATCH_SLEEP_MINUTES)
+    hatched_count = int(total_sleep_minutes >= hatch_sleep_minutes)
     hatched_characters = []
     if hatched_count:
         rarity = next(rarity for _, key, rarity in EGG_RARITIES if key == selected_egg)
@@ -474,7 +511,7 @@ def incubate_eggs(state, username, sleep_minutes):
         user["selected_egg"] = None
         user["selected_egg_index"] = None
     user["egg_sleep_minutes"] = (
-        total_sleep_minutes - hatched_count * EGG_HATCH_SLEEP_MINUTES
+        total_sleep_minutes - hatched_count * hatch_sleep_minutes
         if sum(inventory[key] for _, key, _ in EGG_RARITIES) > 0
         else 0
     )
@@ -497,8 +534,12 @@ def get_egg_inventory(state, username):
     return {key: max(0, int(inventory.get(key, 0))) for _, key, _ in EGG_RARITIES}
 
 
-def get_egg_hatch_minutes_remaining(sleep_minutes):
-    return max(0, EGG_HATCH_SLEEP_MINUTES - max(0, int(sleep_minutes)))
+def get_egg_hatch_sleep_minutes(egg_key):
+    return EGG_HATCH_SLEEP_MINUTES_BY_EGG.get(egg_key, EGG_HATCH_SLEEP_MINUTES)
+
+
+def get_egg_hatch_minutes_remaining(sleep_minutes, egg_key="egg"):
+    return max(0, get_egg_hatch_sleep_minutes(egg_key) - max(0, int(sleep_minutes)))
 
 
 def format_clock(value):
@@ -573,8 +614,9 @@ def main(page: ft.Page):
 
     async def clock_loop():
         while True:
+            animate_animal_plaza()
             refresh_timer()
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.8)
 
     status_badge = ft.Container(
         content=ft.Text("休憩中", size=12, weight=ft.FontWeight.BOLD, color=SUCCESS),
@@ -623,10 +665,11 @@ def main(page: ft.Page):
     character_list = ft.Text("キャラクター: なし", size=12, color=PRIMARY)
     egg_inventory_list = ft.Row(spacing=10, run_spacing=14, wrap=True)
     egg_selection_label = ft.Text("孵化したい卵を1個タップしてください。", size=12, color=MUTED)
-    egg_inventory_progress = ft.Text("孵化進捗: 0/2400分", size=12, color=MUTED)
+    egg_inventory_progress = ft.Text("孵化進捗: 0/1200分", size=12, color=MUTED)
     egg_hatch_remaining_label = ft.Text("", size=9, color=PRIMARY, weight=ft.FontWeight.W_600)
     egg_inventory_total = ft.Text("所持卵: 0個", size=14, weight=ft.FontWeight.W_700, color=INK)
     animal_plaza = ft.Stack(width=880, height=520)
+    animal_motion_states = []
     gacha_button = ft.ElevatedButton("ガチャを回す (100pt)")
     gacha_animation_orb = ft.Container(
         content=gacha_animation_icon,
@@ -678,19 +721,57 @@ def main(page: ft.Page):
 
     def get_character_badge(character):
         if character in FAIRY_CANDIDATES:
-            return "🧚", "#F5D5F9", format_character_name(character)
+            return "🧚‍♀️", "#F5D5F9", format_character_name(character)
         if character in DRAGON_HATCH_STYLES:
             icon, color = DRAGON_HATCH_STYLES[character]
-            return f"🐉{icon}", color, format_character_name(character)
+            return f"{ANIMAL_ICONS.get(character, '🐉')}{icon}", color, format_character_name(character)
         if character in RARE_EGG_CANDIDATES:
-            return "🦁", "#DDEEFF", format_character_name(character)
-        if character in SUPER_RARE_DRAGONS:
-            return "🐉", "#EAD5FF", format_character_name(character)
-        return "🐾", "#EAF7E9", format_character_name(character)
+            return ANIMAL_ICONS.get(character, "🦁"), "#DDEEFF", format_character_name(character)
+        return ANIMAL_ICONS.get(character, "🐾"), "#EAF7E9", format_character_name(character)
+
+    def animate_animal_plaza():
+        for motion in animal_motion_states:
+            card = motion["card"]
+            sprite = motion["sprite"]
+
+            if motion["step_ticks"] > 0:
+                stride = motion["step_ticks"] % 2
+                sprite.offset = ft.Offset(0, -0.07 if stride else 0.02)
+                sprite.scale = 1.025 if stride else 0.99
+                motion["step_ticks"] -= 1
+                if motion["step_ticks"] == 0:
+                    motion["pause_ticks"] = random.randint(3, 7)
+                continue
+
+            sprite.offset = ft.Offset(0, 0)
+            sprite.scale = 1
+            card.rotate = 0
+            motion["pause_ticks"] -= 1
+            if motion["pause_ticks"] > 0:
+                continue
+
+            character = motion["character"]
+            home_left = motion["home_left"]
+            home_top = motion["home_top"]
+            direction = random.choice((-1, 1))
+            if character in FAIRY_CANDIDATES or character in ("インコ", "フクロウ"):
+                card.left = home_left + random.randint(-6, 6)
+                card.top = home_top + random.choice((-14, -8, 8, 14))
+                card.rotate = direction * 0.018
+            elif character in ("ヘビ", "ワニ"):
+                card.left = home_left + direction * random.randint(8, 15)
+                card.top = home_top + random.randint(-2, 2)
+                card.rotate = direction * 0.035
+            else:
+                card.left = home_left + direction * random.randint(7, 14)
+                card.top = home_top + random.randint(-5, 5)
+                card.rotate = direction * 0.025
+            motion["step_ticks"] = 3
 
     def render_animal_plaza():
         current_user = state.get("current_user")
         if not current_user or current_user not in state.get("users", {}):
+            animal_motion_states.clear()
             animal_plaza.controls = [
                 ft.Container(
                     content=ft.Text("まだ動物がいません。卵を育てて広場を作ろう！", size=12, color=MUTED),
@@ -702,6 +783,7 @@ def main(page: ft.Page):
 
         characters = normalize_characters(state["users"][current_user].get("characters", []))
         if not characters:
+            animal_motion_states.clear()
             animal_plaza.controls = [
                 ft.Container(
                     content=ft.Text("まだ動物がいません。卵を育てて広場を作ろう！", size=12, color=MUTED),
@@ -717,41 +799,53 @@ def main(page: ft.Page):
             (264, 62), (568, 62), (276, 444), (575, 444),
         )
         animal_cards = []
+        animal_motion_states.clear()
         for index, character in enumerate(characters):
-            icon, color, label = get_character_badge(character)
+            icon, _, label = get_character_badge(character)
             left, top = animal_positions[index % len(animal_positions)]
             top += (index // len(animal_positions)) * 55
-            animal_cards.append(
-                ft.Container(
-                    content=ft.Column(
-                        [
-                            ft.Container(
-                                content=ft.Text(icon, size=38),
-                                width=58,
-                                height=58,
-                                alignment=ft.Alignment.CENTER,
-                                shape=ft.BoxShape.CIRCLE,
-                                bgcolor=color,
-                                border=ft.Border.all(2, "#FFFFFF"),
-                                shadow=ft.BoxShadow(blur_radius=8, color="#31563D66", offset=ft.Offset(0, 5)),
-                            ),
-                            ft.Container(
-                                content=ft.Text(label, size=10, weight=ft.FontWeight.W_600, color=INK),
-                                padding=ft.Padding(6, 2, 6, 2),
-                                bgcolor="#F4FFE8",
-                                border_radius=9,
-                            ),
-                        ],
-                        spacing=2,
-                        tight=True,
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    left=left,
-                    top=top,
-                    width=88,
-                    height=86,
-                    alignment=ft.Alignment.TOP_CENTER,
-                )
+            animal_sprite = ft.Container(
+                content=ft.Text(icon, size=44),
+                width=68,
+                height=68,
+                alignment=ft.Alignment.CENTER,
+                animate_offset=ft.Animation(320, ft.AnimationCurve.EASE_IN_OUT),
+                animate_scale=ft.Animation(320, ft.AnimationCurve.EASE_IN_OUT),
+            )
+            animal_card = ft.Container(
+                content=ft.Column(
+                    [
+                        animal_sprite,
+                        ft.Container(
+                            content=ft.Text(label, size=10, weight=ft.FontWeight.W_600, color=INK),
+                            padding=ft.Padding(6, 2, 6, 2),
+                            bgcolor="#F4FFE8",
+                            border_radius=9,
+                        ),
+                    ],
+                    spacing=2,
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                left=left,
+                top=top,
+                width=88,
+                height=86,
+                alignment=ft.Alignment.TOP_CENTER,
+                animate_position=ft.Animation(1200, ft.AnimationCurve.EASE_IN_OUT),
+                animate_rotation=ft.Animation(500, ft.AnimationCurve.EASE_IN_OUT),
+            )
+            animal_cards.append(animal_card)
+            animal_motion_states.append(
+                {
+                    "card": animal_card,
+                    "sprite": animal_sprite,
+                    "character": character,
+                    "home_left": left,
+                    "home_top": top,
+                    "pause_ticks": random.randint(1, 7),
+                    "step_ticks": 0,
+                }
             )
         animal_plaza.controls = animal_cards
 
@@ -769,18 +863,25 @@ def main(page: ft.Page):
         current_user = state.get("current_user")
         user = state.get("users", {}).get(current_user) if current_user else None
         progress = get_current_egg_progress(user) if user else 0
-        egg_inventory_progress.value = f"孵化進捗: {progress}/{EGG_HATCH_SLEEP_MINUTES}分"
 
         selected_egg = user.get("selected_egg") if user else None
         selected_egg_index = user.get("selected_egg_index") if user else None
         egg_counts = get_egg_inventory(state, current_user) if current_user else {}
-        if (
+        has_selected_egg = (
             isinstance(selected_egg, str)
             and selected_egg in egg_counts
             and type(selected_egg_index) is int
             and 1 <= selected_egg_index <= egg_counts[selected_egg]
-        ):
-            remaining = get_egg_hatch_minutes_remaining(progress)
+        )
+        hatch_sleep_minutes = (
+            get_egg_hatch_sleep_minutes(selected_egg)
+            if has_selected_egg
+            else EGG_HATCH_SLEEP_MINUTES
+        )
+        egg_inventory_progress.value = f"孵化進捗: {progress}/{hatch_sleep_minutes}分"
+
+        if has_selected_egg:
+            remaining = get_egg_hatch_minutes_remaining(progress, selected_egg)
             egg_hatch_remaining_label.value = f"あと{remaining}分"
         else:
             egg_hatch_remaining_label.value = ""
@@ -827,21 +928,112 @@ def main(page: ft.Page):
             )
             return
 
-        def select_egg(egg_key, egg_index):
+        def confirm_select_egg(egg_key, egg_index):
             if not current_user or not 1 <= egg_index <= egg_counts.get(egg_key, 0):
                 return
-            state["users"][current_user]["selected_egg"] = egg_key
-            state["users"][current_user]["selected_egg_index"] = egg_index
-            save_and_refresh()
+
+            egg_name = next(name for name, key, _ in EGG_RARITIES if key == egg_key)
+
+            def cancel_selection(e):
+                page.pop_dialog()
+
+            def confirm_selection(e):
+                page.pop_dialog()
+                if (
+                    state.get("current_user") != current_user
+                    or not 1 <= egg_index <= get_egg_inventory(state, current_user).get(egg_key, 0)
+                ):
+                    return
+                state["users"][current_user]["selected_egg"] = egg_key
+                state["users"][current_user]["selected_egg_index"] = egg_index
+                save_and_refresh()
+
+            page.show_dialog(
+                ft.AlertDialog(
+                    modal=True,
+                    title=ft.Text("この卵を選びますか？"),
+                    content=ft.Text(f"{egg_name} #{egg_index} を孵化用に選びますか？"),
+                    actions=[
+                        ft.TextButton("いいえ", on_click=cancel_selection),
+                        ft.TextButton("はい", on_click=confirm_selection),
+                    ],
+                    actions_alignment=ft.MainAxisAlignment.END,
+                )
+            )
 
         for egg_name, egg_key, rarity in EGG_RARITIES:
             for egg_index in range(1, egg_counts[egg_key] + 1):
                 is_selected = egg_key == selected_egg and egg_index == selected_egg_index
-                egg_card_contents = [
-                    make_realistic_egg(egg_key, 58),
-                    ft.Text(egg_name, size=10, weight=ft.FontWeight.W_600, color=INK),
-                    ft.Text(rarity, size=9, color=MUTED),
-                ]
+                egg_visual = make_realistic_egg(egg_key, 58)
+                if is_selected:
+                    cotton_bed = ft.Container(
+                        content=ft.Column(
+                            [
+                                ft.Stack(
+                                    width=62,
+                                    height=22,
+                                    controls=[
+                                        ft.Container(
+                                            left=3,
+                                            top=10,
+                                            width=56,
+                                            height=9,
+                                            bgcolor="#F0E7DF",
+                                            border_radius=8,
+                                        ),
+                                        ft.Container(
+                                            left=5,
+                                            top=7,
+                                            width=20,
+                                            height=12,
+                                            bgcolor="#FFFEFC",
+                                            border_radius=8,
+                                            border=ft.Border.all(1, "#E9E0D9"),
+                                        ),
+                                        ft.Container(
+                                            left=19,
+                                            top=3,
+                                            width=24,
+                                            height=17,
+                                            bgcolor="#FFFFFF",
+                                            border_radius=10,
+                                            border=ft.Border.all(1, "#E9E0D9"),
+                                        ),
+                                        ft.Container(
+                                            left=37,
+                                            top=7,
+                                            width=20,
+                                            height=12,
+                                            bgcolor="#FFFEFC",
+                                            border_radius=8,
+                                            border=ft.Border.all(1, "#E9E0D9"),
+                                        ),
+                                    ],
+                                ),
+                                ft.Text("ふわふわ綿ベッド", size=7, color="#9C6B54"),
+                            ],
+                            spacing=0,
+                            tight=True,
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        width=62,
+                        tooltip="卵用のふわふわ綿ベッド",
+                    )
+                    egg_visual = ft.Stack(
+                        width=62,
+                        height=76,
+                        controls=[
+                            ft.Container(content=egg_visual, left=2, top=0),
+                            ft.Container(content=cotton_bed, left=0, top=40),
+                        ],
+                    )
+                egg_card_contents = [egg_visual]
+                egg_card_contents.extend(
+                    [
+                        ft.Text(egg_name, size=10, weight=ft.FontWeight.W_600, color=INK),
+                        ft.Text(rarity, size=9, color=MUTED),
+                    ]
+                )
                 if is_selected:
                     egg_card_contents.append(egg_hatch_remaining_label)
                 egg_inventory_list.controls.append(
@@ -859,7 +1051,7 @@ def main(page: ft.Page):
                         border=ft.Border.all(2 if is_selected else 1, PRIMARY if is_selected else "#E2ECE6"),
                         alignment=ft.Alignment.CENTER,
                         tooltip=f"{rarity}・{egg_name} #{egg_index}",
-                        on_click=lambda e, key=egg_key, index=egg_index: select_egg(key, index),
+                        on_click=lambda e, key=egg_key, index=egg_index: confirm_select_egg(key, index),
                     )
                 )
 
@@ -874,11 +1066,25 @@ def main(page: ft.Page):
             egg_counts = {key: inventory.get(key, 0) for _, key, _ in EGG_RARITIES}
             if sum(egg_counts.values()) > 0:
                 progress = state["users"][current_user].get("egg_sleep_minutes", 0)
+                user = state["users"][current_user]
+                selected_egg = user.get("selected_egg")
+                selected_egg_index = user.get("selected_egg_index")
+                has_selected_egg = (
+                    isinstance(selected_egg, str)
+                    and selected_egg in egg_counts
+                    and type(selected_egg_index) is int
+                    and 1 <= selected_egg_index <= egg_counts[selected_egg]
+                )
+                hatch_sleep_minutes = (
+                    get_egg_hatch_sleep_minutes(selected_egg)
+                    if has_selected_egg
+                    else EGG_HATCH_SLEEP_MINUTES
+                )
                 gacha_inventory.value = (
                     f"ノーマル卵: {egg_counts['egg']}個 / レア卵: {egg_counts['rare_egg']}個\n"
                     f"スーパーレア卵: {egg_counts['super_rare_egg']}個 / 伝説卵: {egg_counts['legendary_egg']}個\n"
                     "孵化進捗: "
-                    f"{progress}/{EGG_HATCH_SLEEP_MINUTES}分"
+                    f"{progress}/{hatch_sleep_minutes}分"
                 )
             else:
                 gacha_inventory.value = (
@@ -1050,6 +1256,7 @@ def main(page: ft.Page):
             gacha_animation_icon.scale = 0.8
             gacha_animation_label.value = f"{rarity}の卵が輝き始めた..."
             page.update()
+            await asyncio.sleep(0.6)
 
             for pulse in range(pulse_count):
                 gacha_animation_icon.value = "🥚" if pulse % 2 == 0 else f"🥚{burst}"
@@ -1060,23 +1267,24 @@ def main(page: ft.Page):
                     spread_radius=pulse + 1,
                 )
                 page.update()
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.35)
 
             gacha_animation_icon.value = "🥚💥"
             gacha_animation_icon.scale = 1.15 + pulse_count * 0.04
             gacha_animation_label.value = "殻に亀裂が走る！"
             page.update()
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.5)
 
             gacha_animation_icon.value = f"{burst}{burst}"
             gacha_animation_icon.scale = 1.3 + pulse_count * 0.06
             gacha_animation_label.value = "まばゆい光があふれ出す！"
             page.update()
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.45)
 
             icon, _, label = get_character_badge(character)
             gacha_animation_icon.value = icon
             gacha_animation_icon.color = "#FFFFFF"
+            gacha_animation_icon.size = 132
             gacha_animation_icon.scale = 1.2 + pulse_count * 0.08
             gacha_animation_orb.shadow = ft.BoxShadow(
                 blur_radius=36 + pulse_count * 8,
@@ -1085,11 +1293,12 @@ def main(page: ft.Page):
             )
             gacha_animation_label.value = f"{rarity}の卵から\n{label}が誕生！"
             page.update()
-            await asyncio.sleep(1.0 + pulse_count * 0.15)
+            await asyncio.sleep(2.0 + pulse_count * 0.25)
 
         gacha_overlay.visible = False
         gacha_animation_icon.value = "✨"
         gacha_animation_icon.color = "#FFE58A"
+        gacha_animation_icon.size = 108
         gacha_animation_icon.scale = 0.8
         gacha_animation_orb.bgcolor = "#1C5E50"
         gacha_animation_orb.border = ft.Border.all(2, "#F4D887")
