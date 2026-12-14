@@ -17,6 +17,8 @@ MUTED = "#5E726D"
 WARNING = "#D97C5A"
 SUCCESS = "#2C7A5F"
 EGG_HATCH_SLEEP_MINUTES = 20 * 60
+SLEEP_REWARD_MINUTES = 8 * 60
+SLEEP_REWARD_POINTS = 50
 EGG_RARITIES = (
     ("卵", "egg", "ノーマル"),
     ("レア卵", "rare_egg", "レア"),
@@ -389,6 +391,40 @@ def grant_opening_bonus(state, username):
     }
 
 
+def grant_sleep_reward(state, username, sleep_minutes):
+    users = state.setdefault("users", {})
+    user = users.setdefault(
+        username,
+        {
+            "password": "",
+            "reward_points": 0,
+            "last_login_date": None,
+            "last_opened_date": None,
+            "inventory": {},
+            "characters": [],
+            "egg_sleep_minutes": 0,
+        },
+    )
+    current_points = int(user.get("reward_points", 0) or 0)
+    elapsed_minutes = max(0, int(sleep_minutes))
+
+    if elapsed_minutes < SLEEP_REWARD_MINUTES:
+        return {
+            "reward_received": False,
+            "amount": 0,
+            "balance": current_points,
+            "message": f"{format_minutes_to_text(SLEEP_REWARD_MINUTES)}以上で睡眠報酬を獲得できます。",
+        }
+
+    user["reward_points"] = current_points + SLEEP_REWARD_POINTS
+    return {
+        "reward_received": True,
+        "amount": SLEEP_REWARD_POINTS,
+        "balance": user["reward_points"],
+        "message": f"長時間睡眠の報酬として{SLEEP_REWARD_POINTS}ptを獲得しました。",
+    }
+
+
 def authenticate_user(state, username, password):
     name = (username or "").strip()
     pwd = password or ""
@@ -411,49 +447,89 @@ def authenticate_user(state, username, password):
     return True, "ログインしました。"
 
 
-def draw_gacha(state, username):
+def draw_gacha(state, username, count=1):
     users = state.setdefault("users", {})
     user = users.setdefault(username, {"password": "", "reward_points": 0, "last_login_date": None, "inventory": {}, "characters": []})
     user_inventory = normalize_inventory(user.get("inventory"))
     user["inventory"] = user_inventory
 
     current_points = int(user.get("reward_points", 0) or 0)
-    gacha_cost = 100
+    draw_count = max(1, int(count))
+    gacha_cost = 900 if draw_count == 10 else 100 * draw_count
 
     if current_points < gacha_cost:
         return {
             "success": False,
             "item": None,
+            "items": [],
             "amount": 0,
-            "message": "ポイントが足りないためガチャを回せません。",
+            "message": f"{gacha_cost}ptに足りないためガチャを回せません。",
             "balance": current_points,
         }
 
-    rewards = (
-        ["卵"] * 80
-        + ["レア卵"] * 15
-        + ["スーパーレア卵"] * 4
-        + ["伝説卵"]
-    )
-    item = random.choice(rewards)
+    if draw_count == 10:
+        rewards = (
+            ["卵"] * 50
+            + ["レア卵"] * 30
+            + ["スーパーレア卵"] * 15
+            + ["伝説卵"] * 5
+        )
+    else:
+        rewards = (
+            ["卵"] * 80
+            + ["レア卵"] * 15
+            + ["スーパーレア卵"] * 4
+            + ["伝説卵"]
+        )
+    items = [random.choice(rewards) for _ in range(draw_count)]
     user["reward_points"] = current_points - gacha_cost
 
-    inventory_key = next(
-        (key for item_name, key, _ in EGG_RARITIES if item_name == item),
-        "sleep_power" if item == "睡眠のちから" else item,
-    )
-    user_inventory[inventory_key] = int(user_inventory.get(inventory_key, 0)) + 1
+    for item in items:
+        inventory_key = next(
+            (key for item_name, key, _ in EGG_RARITIES if item_name == item),
+            "sleep_power" if item == "睡眠のちから" else item,
+        )
+        user_inventory[inventory_key] = int(user_inventory.get(inventory_key, 0)) + 1
     user["inventory"] = user_inventory
 
-    rarity = next((label for item_name, _, label in EGG_RARITIES if item_name == item), None)
-    result_message = f"ガチャの結果: {item}（{rarity}）を手に入れました！" if rarity else f"ガチャの結果: {item} を手に入れました！"
+    if draw_count == 1:
+        item = items[0]
+        rarity = next((label for item_name, _, label in EGG_RARITIES if item_name == item), None)
+        result_message = f"ガチャの結果: {item}（{rarity}）を手に入れました！"
+    else:
+        item_counts = {}
+        for item in items:
+            item_counts[item] = item_counts.get(item, 0) + 1
+        summary = [
+            f"{item_name}x{item_counts[item_name]}"
+            for item_name, _, _ in EGG_RARITIES
+            if item_counts.get(item_name, 0) > 0
+        ]
+        result_message = "10連ガチャの結果: " + " / ".join(summary)
     return {
         "success": True,
-        "item": item,
-        "amount": 1,
+        "item": items[-1],
+        "items": items,
+        "amount": draw_count,
         "message": result_message,
         "balance": user["reward_points"],
     }
+
+
+def choose_hatch_character(egg_key):
+    rarity = next(
+        (rarity for _, key, rarity in EGG_RARITIES if key == egg_key),
+        "ノーマル",
+    )
+    if rarity == "伝説":
+        candidates = FAIRY_CANDIDATES
+    elif rarity == "スーパーレア":
+        candidates = SUPER_RARE_DRAGONS
+    elif rarity == "レア":
+        candidates = RARE_EGG_CANDIDATES
+    else:
+        candidates = NORMAL_EGG_CANDIDATES
+    return random.choice(candidates)
 
 
 def incubate_eggs(state, username, sleep_minutes):
@@ -493,16 +569,7 @@ def incubate_eggs(state, username, sleep_minutes):
     hatched_count = int(total_sleep_minutes >= hatch_sleep_minutes)
     hatched_characters = []
     if hatched_count:
-        rarity = next(rarity for _, key, rarity in EGG_RARITIES if key == selected_egg)
-        if rarity == "伝説":
-            candidates = FAIRY_CANDIDATES
-        elif rarity == "スーパーレア":
-            candidates = SUPER_RARE_DRAGONS
-        elif rarity == "レア":
-            candidates = RARE_EGG_CANDIDATES
-        else:
-            candidates = NORMAL_EGG_CANDIDATES
-        hatched_characters.append(random.choice(candidates))
+        hatched_characters.append(choose_hatch_character(selected_egg))
         inventory[selected_egg] = egg_counts[selected_egg] - 1
     user["inventory"] = inventory
     characters.extend(hatched_characters)
@@ -641,6 +708,11 @@ def main(page: ft.Page):
     last_sleep_value = ft.Text("まだ記録がありません", size=13, color=MUTED)
     week_total_value = ft.Text("0分", size=13, color=MUTED)
     reward_balance = ft.Text("報酬残高: 0pt", size=13, color=PRIMARY)
+    sleep_reward_message = ft.Text(
+        f"睡眠を8時間続けると{SLEEP_REWARD_POINTS}ptを獲得できます。",
+        size=12,
+        color=MUTED,
+    )
     plaza_balance = ft.Text("報酬残高: 0pt", size=13, color="#5B4719", weight=ft.FontWeight.W_700)
     history_list = ft.Column(spacing=8)
     current_user_label = ft.Text("ゲスト", size=12, color=PRIMARY, weight=ft.FontWeight.W_600)
@@ -663,6 +735,8 @@ def main(page: ft.Page):
     gacha_inventory = ft.Text("卵: 0個", size=12, color=MUTED)
     hatch_result = ft.Text("卵は睡眠時間で孵化します。", size=12, color=MUTED)
     character_list = ft.Text("キャラクター: なし", size=12, color=PRIMARY)
+    encyclopedia_summary = ft.Text("図鑑: 0/0種類", size=14, weight=ft.FontWeight.W_700, color=INK)
+    encyclopedia_list = ft.Row(spacing=12, run_spacing=12, wrap=True)
     egg_inventory_list = ft.Row(spacing=10, run_spacing=14, wrap=True)
     egg_selection_label = ft.Text("孵化したい卵を1個タップしてください。", size=12, color=MUTED)
     egg_inventory_progress = ft.Text("孵化進捗: 0/1200分", size=12, color=MUTED)
@@ -671,6 +745,7 @@ def main(page: ft.Page):
     animal_plaza = ft.Stack(width=880, height=520)
     animal_motion_states = []
     gacha_button = ft.ElevatedButton("ガチャを回す (100pt)")
+    gacha_ten_button = ft.ElevatedButton("10連ガチャを回す (900pt)")
     gacha_animation_orb = ft.Container(
         content=gacha_animation_icon,
         width=220,
@@ -728,6 +803,104 @@ def main(page: ft.Page):
         if character in RARE_EGG_CANDIDATES:
             return ANIMAL_ICONS.get(character, "🦁"), "#DDEEFF", format_character_name(character)
         return ANIMAL_ICONS.get(character, "🐾"), "#EAF7E9", format_character_name(character)
+
+    def render_animal_encyclopedia():
+        current_user = state.get("current_user")
+        characters = []
+        if current_user and current_user in state.get("users", {}):
+            characters = normalize_characters(
+                state["users"][current_user].get("characters", [])
+            )
+
+        counts = {}
+        for character in characters:
+            counts[character] = counts.get(character, 0) + 1
+
+        all_characters = []
+        all_characters.extend(NORMAL_EGG_CANDIDATES)
+        all_characters.extend(RARE_EGG_CANDIDATES)
+        all_characters.extend(SUPER_RARE_DRAGONS)
+        all_characters.extend(FAIRY_CANDIDATES)
+
+        encyclopedia_summary.value = (
+            f"図鑑: {sum(1 for character in all_characters if character in counts)}"
+            f"/{len(all_characters)}種類"
+        )
+        encyclopedia_list.controls = []
+
+        if not all_characters:
+            encyclopedia_list.controls.append(
+                ft.Text("図鑑に登録できる動物がありません。", size=12, color=MUTED)
+            )
+            return
+
+        for character in all_characters:
+            owned_count = counts.get(character, 0)
+            discovered = owned_count > 0
+            if discovered:
+                icon, badge_color, label = get_character_badge(character)
+                rarity = get_hatch_rarity(character)
+                icon_text = icon
+                name_text = label
+                detail_text = f"発見済み・{owned_count}匹"
+                card_color = "#FFFFFF"
+                name_color = INK
+                icon_color = None
+            else:
+                icon_text = "❓"
+                name_text = "未発見"
+                detail_text = "卵を孵化させよう"
+                rarity = "未発見"
+                card_color = "#EEF3F0"
+                name_color = MUTED
+                badge_color = "#DCE7E1"
+                icon_color = MUTED
+
+            encyclopedia_list.controls.append(
+                ft.Container(
+                    width=188,
+                    height=142,
+                    padding=12,
+                    bgcolor=card_color,
+                    border_radius=16,
+                    border=ft.Border.all(
+                        2,
+                        PRIMARY if discovered else "#D3DDD7",
+                    ),
+                    content=ft.Column(
+                        [
+                            ft.Container(
+                                content=ft.Text(
+                                    icon_text,
+                                    size=40,
+                                    color=icon_color,
+                                    text_align=ft.TextAlign.CENTER,
+                                ),
+                                width=54,
+                                height=54,
+                                alignment=ft.Alignment.CENTER,
+                                bgcolor=badge_color,
+                                border_radius=27,
+                            ),
+                            ft.Text(
+                                name_text,
+                                size=13,
+                                weight=ft.FontWeight.W_700,
+                                color=name_color,
+                                text_align=ft.TextAlign.CENTER,
+                            ),
+                            ft.Text(
+                                detail_text,
+                                size=10,
+                                color=PRIMARY if discovered else MUTED,
+                                text_align=ft.TextAlign.CENTER,
+                            ),
+                        ],
+                        spacing=5,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                )
+            )
 
     def animate_animal_plaza():
         for motion in animal_motion_states:
@@ -1100,6 +1273,7 @@ def main(page: ft.Page):
                 character_list.value = "キャラクター: なし"
             render_animal_plaza()
             render_egg_inventory()
+            render_animal_encyclopedia()
         else:
             reward_balance.value = "報酬残高: 0pt"
             plaza_balance.value = "報酬残高: 0pt"
@@ -1111,6 +1285,7 @@ def main(page: ft.Page):
             character_list.value = "キャラクター: なし"
             render_animal_plaza()
             render_egg_inventory()
+            render_animal_encyclopedia()
         page.update()
 
     def refresh_timer():
@@ -1214,6 +1389,9 @@ def main(page: ft.Page):
         state["sleep_started_at"] = None
         current_user = state.get("current_user")
         if current_user:
+            sleep_reward = grant_sleep_reward(state, current_user, minutes)
+            sleep_reward_message.value = sleep_reward["message"]
+            sleep_reward_message.color = SUCCESS if sleep_reward["reward_received"] else MUTED
             hatched_characters = incubate_eggs(state, current_user, minutes)
             if hatched_characters:
                 fairy_characters = [
@@ -1357,9 +1535,10 @@ def main(page: ft.Page):
         gacha_overlay.visible = False
         gacha_animation_orb.content = gacha_animation_icon
         gacha_button.disabled = False
+        gacha_ten_button.disabled = False
         page.update()
 
-    def handle_gacha(e):
+    def handle_gacha(e, count=1):
         current_user = state.get("current_user")
         if not current_user:
             gacha_result.value = "アプリを開いてポイントを受け取ってください。"
@@ -1367,11 +1546,12 @@ def main(page: ft.Page):
             page.update()
             return
 
-        result = draw_gacha(state, current_user)
+        result = draw_gacha(state, current_user, count=count)
         gacha_result.value = result["message"]
         gacha_result.color = SUCCESS if result["success"] else WARNING
         if result["success"]:
             gacha_button.disabled = True
+            gacha_ten_button.disabled = True
             reward_balance.value = f"報酬残高: {result['balance']}pt"
         update_reward_display()
         try:
@@ -1384,12 +1564,14 @@ def main(page: ft.Page):
             page.run_task(reveal_gacha, result["item"])
 
     gacha_button.on_click = handle_gacha
+    gacha_ten_button.on_click = lambda e: handle_gacha(e, count=10)
 
     page.run_task(clock_loop)
 
     sleep_view_button = ft.ElevatedButton("睡眠画面", on_click=lambda e: set_screen("sleep"), bgcolor=PRIMARY, color="white")
     egg_inventory_view_button = ft.OutlinedButton("卵一覧", on_click=lambda e: set_screen("eggs"))
     plaza_view_button = ft.OutlinedButton("動物の広場", on_click=lambda e: set_screen("plaza"))
+    encyclopedia_view_button = ft.OutlinedButton("動物図鑑", on_click=lambda e: set_screen("encyclopedia"))
 
     def set_screen(screen_name):
         if screen_name == "sleep":
@@ -1399,6 +1581,8 @@ def main(page: ft.Page):
             egg_inventory_view_button.color = PRIMARY
             plaza_view_button.bgcolor = "transparent"
             plaza_view_button.color = PRIMARY
+            encyclopedia_view_button.bgcolor = "transparent"
+            encyclopedia_view_button.color = PRIMARY
             screen_container.content = sleep_screen
             screen_container.width = 420
         elif screen_name == "eggs":
@@ -1408,17 +1592,33 @@ def main(page: ft.Page):
             egg_inventory_view_button.color = "white"
             plaza_view_button.bgcolor = "transparent"
             plaza_view_button.color = PRIMARY
+            encyclopedia_view_button.bgcolor = "transparent"
+            encyclopedia_view_button.color = PRIMARY
             render_egg_inventory()
             screen_container.content = egg_inventory_screen
             screen_container.width = 420
-        else:
+        elif screen_name == "plaza":
             sleep_view_button.bgcolor = "transparent"
             sleep_view_button.color = PRIMARY
             egg_inventory_view_button.bgcolor = "transparent"
             egg_inventory_view_button.color = PRIMARY
             plaza_view_button.bgcolor = PRIMARY
             plaza_view_button.color = "white"
+            encyclopedia_view_button.bgcolor = "transparent"
+            encyclopedia_view_button.color = PRIMARY
             screen_container.content = plaza_screen
+            screen_container.width = 960
+        else:
+            sleep_view_button.bgcolor = "transparent"
+            sleep_view_button.color = PRIMARY
+            egg_inventory_view_button.bgcolor = "transparent"
+            egg_inventory_view_button.color = PRIMARY
+            plaza_view_button.bgcolor = "transparent"
+            plaza_view_button.color = PRIMARY
+            encyclopedia_view_button.bgcolor = PRIMARY
+            encyclopedia_view_button.color = "white"
+            render_animal_encyclopedia()
+            screen_container.content = encyclopedia_screen
             screen_container.width = 960
         page.update()
 
@@ -1458,6 +1658,7 @@ def main(page: ft.Page):
                             ft.Text("7日間の合計", size=12, color=MUTED),
                             week_total_value,
                             reward_balance,
+                            sleep_reward_message,
                             opening_bonus_message,
                         ],
                         spacing=8,
@@ -1475,7 +1676,16 @@ def main(page: ft.Page):
                                 size=11,
                                 color=MUTED,
                             ),
-                            gacha_button,
+                            ft.Text(
+                                "10連: ノーマル50%・レア30%・激レア15%・伝説5%",
+                                size=11,
+                                color=PRIMARY,
+                            ),
+                            ft.Row(
+                                [gacha_button, gacha_ten_button],
+                                spacing=8,
+                                wrap=True,
+                            ),
                             gacha_result,
                             gacha_inventory,
                             hatch_result,
@@ -1684,12 +1894,48 @@ def main(page: ft.Page):
         visible=True,
     )
 
+    encyclopedia_screen = ft.Container(
+        content=ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Container(
+                            content=ft.Text("図鑑", color="white", size=14, weight=ft.FontWeight.BOLD),
+                            width=56,
+                            height=40,
+                            bgcolor=PRIMARY,
+                            border_radius=12,
+                            alignment=ft.Alignment.CENTER,
+                        ),
+                        ft.Text("動物図鑑", size=20, weight=ft.FontWeight.W_700, color=INK),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                encyclopedia_summary,
+                ft.Text("卵を孵化させると図鑑に登録されます。", size=12, color=MUTED),
+                ft.Container(
+                    content=encyclopedia_list,
+                    padding=ft.Padding(0, 8, 0, 8),
+                ),
+            ],
+            spacing=12,
+        ),
+        width=960,
+        padding=22,
+        bgcolor=CARD,
+        border_radius=20,
+        border=ft.Border.all(1, "#DDEFE3"),
+        shadow=ft.BoxShadow(blur_radius=26, color="#1B3B3518", offset=ft.Offset(0, 8)),
+        visible=True,
+    )
+
     screen_container = ft.Container(content=sleep_screen, width=420)
     nav_bar = ft.Row(
         [
             sleep_view_button,
             egg_inventory_view_button,
             plaza_view_button,
+            encyclopedia_view_button,
         ],
         spacing=12,
         alignment=ft.MainAxisAlignment.CENTER,
